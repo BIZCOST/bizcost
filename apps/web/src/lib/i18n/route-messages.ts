@@ -218,8 +218,10 @@ export const INVOICES_MESSAGES: readonly MessageSpec[] = [
     paths: [
       'invoices',
       'pdfFile',
-      // The invoice's page reads its lines in the columns the PDF prints (D-360).
+      // The invoice's page reads its lines in the columns the PDF prints (D-360), and its totals in
+      // the PDF's rows (D-368).
       'pdf.table',
+      'pdf.totals',
       'pdf.vatCategory',
       'pdf.amountsIn',
       'pdf.amountsInAed',

@@ -70,6 +70,7 @@
       "subtotal": "Subtotal",
       "discount": "Discount",
       "adjustment": "Rounding adjustment",
+      "vatIncluded": "VAT included in prices",
       "net": "Total before VAT",
       "vatRate": "VAT {{rate}}% on {{taxable}}",
       "zeroRated": "Zero-rated, on {{taxable}}",

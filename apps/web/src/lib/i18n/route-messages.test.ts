@@ -288,6 +288,8 @@ describe("each route's messages have the keys its code translates", () => {
             'invoice-history.tsx',
             'invoice-page.tsx',
             'invoice-row.tsx',
+            'invoice-total-rows.ts',
+            'invoice-totals.tsx',
             'invoice-view.tsx',
             'invoice-words.ts',
             'invoices-page.tsx',

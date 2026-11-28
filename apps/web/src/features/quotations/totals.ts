@@ -9,6 +9,8 @@ import {
 
 // A quotation's totals as its screens show them and its PDF prints them (M3 Step 7; D-220, D-221,
 // D-296): the subtotal and the discount in one basis with the total before VAT, so the rows add up.
+// Quotations and the invoice draft editor only (D-368): an invoice's page and PDF print its totals
+// read with its rows (invoices/invoice-total-rows.ts, invoice-totals.tsx).
 
 export interface QuotationTotalsValues {
   /** Σ of the lines after their own discounts (before VAT when a price includes VAT). */

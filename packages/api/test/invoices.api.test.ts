@@ -81,6 +81,9 @@ describe("the fit-out company's tax invoice (definition of done)", () => {
     expect(text).toContain('5,400.00')
     expect(text).toContain('5%')
     expect(text).toContain('325.00')
+    // (i) in the totals too, read with the Discount column (D-368): Subtotal 14,050.00, Discount −325.00.
+    expect(text).toContain('14,050.00')
+    expect(text).toContain('-325.00')
     // D-360's columns: the rate once in the VAT heading, 0.00 where there is no discount.
     expect(text).toContain('VAT 5%')
     expect(text).toContain('Before VAT')
@@ -396,4 +399,86 @@ describe("the factory's statement", () => {
       closing: '2500',
     })
   })
+})
+
+describe("an issued invoice's totals read with its rows (D-368)", () => {
+  it('both kinds of discount: Subtotal 1,250.50, Discount −215.05 (the column 190.00 + 25.05)', async () => {
+    const scope = await InvoiceScope.open(api)
+    await scope.taxReady()
+    const customer = await scope.buyer({ name: `Gulf Towers ${newId().slice(-4)}` })
+    const issued = await scope.issued({
+      customerId: customer.id,
+      countedElsewhere: false,
+      lines: [
+        typed('Glass partition', '2', '500', { discount: { amount: '100' } }),
+        typed('Door handle set', '1', '250.50'),
+      ],
+      discount: { percent: '10' },
+    })
+    expect(issued).toMatchObject({
+      discountTotal: '215.05',
+      netTotal: '1035.45',
+      vatTotal: '51.77',
+      payable: '1087.22',
+    })
+    const text = await pdfFullText(decode((await scope.invoicePdf(issued.id)).base64))
+    // The rows' Discount column, then the block that reads with it, in its order.
+    expect(text).toContain('190.00')
+    expect(text).toContain('25.05')
+    const block = [
+      'Subtotal',
+      '1,250.50',
+      'Discount',
+      '-215.05',
+      'Total before VAT',
+      '1,035.45',
+      'VAT 5% on 1,035.45',
+      '51.77',
+      'Total',
+      '1,087.22',
+    ]
+    let at = text.indexOf('Subtotal')
+    expect(at, 'Subtotal').toBeGreaterThanOrEqual(0)
+    for (const part of block) {
+      const next = text.indexOf(part, at)
+      expect(next, part).toBeGreaterThanOrEqual(at)
+      at = next
+    }
+    expect(text).not.toContain('1,150.50')
+    expect(text).not.toContain('-115.05')
+  }, 60_000)
+
+  it('prices with VAT, 10 % off: Subtotal 1,050.00, Discount −105.00, VAT included in prices −45.00', async () => {
+    const scope = await InvoiceScope.open(api)
+    await scope.taxReady()
+    const customer = await scope.buyer({ name: `Gulf Towers ${newId().slice(-4)}` })
+    const issued = await scope.issued({
+      customerId: customer.id,
+      countedElsewhere: false,
+      lines: [typed('Dining chair', '10', '105', { priceIncludesVat: true })],
+      discount: { percent: '10' },
+    })
+    expect(issued).toMatchObject({ netTotal: '900', vatTotal: '45', payable: '945' })
+    const text = await pdfFullText(decode((await scope.invoicePdf(issued.id)).base64))
+    let at = text.indexOf('Subtotal')
+    expect(at, 'Subtotal').toBeGreaterThanOrEqual(0)
+    for (const part of [
+      '1,050.00',
+      'Discount',
+      '-105.00',
+      'VAT included in prices',
+      '-45.00',
+      'Total before VAT',
+      '900.00',
+      'VAT 5% on 900.00',
+      '45.00',
+      'Total',
+      '945.00',
+    ]) {
+      const next = text.indexOf(part, at)
+      expect(next, part).toBeGreaterThanOrEqual(at)
+      at = next
+    }
+    expect(text).not.toContain('-100.00')
+  }, 60_000)
 })

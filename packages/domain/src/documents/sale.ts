@@ -471,7 +471,8 @@ export function computeSale(input: SaleInput, currency: CurrencyCode): SaleAmoun
 }
 
 // ---------------------------------------------------------------------------------------------------
-// The totals as a document prints them (D-296)
+// The totals as a document prints them (D-296): quotations and the invoice draft editor only (D-368;
+// an invoice's page and PDF print printedInvoiceTotals, documents/printed-totals.ts)
 // ---------------------------------------------------------------------------------------------------
 
 /** A line as its document stores it, for its printed totals. */

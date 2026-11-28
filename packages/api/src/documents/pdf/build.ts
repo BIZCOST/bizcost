@@ -3,6 +3,7 @@ import {
   compareDecimal,
   DOCUMENT_ACCENTS,
   isDocumentAccent,
+  printedInvoiceTotals,
   printedRow,
   printedSubtotal,
   printedVatColumn,
@@ -757,8 +758,9 @@ function vatRows(
  * number, issue date, date of supply when different, each line's unit price, quantity, VAT rate and
  * amount, any discount, the total and the VAT in AED; (l), the reverse charge's statement, cannot print
  * yet, D-307), or a plain «فاتورة · Invoice» that says nothing of tax (no TRN, no VAT column or rows). Its
- * rows always add up as printed (D-360, printedRow). Its payments print beside its totals with what is
- * still due.
+ * rows always add up as printed (D-360, printedRow), and its totals read with them: each amount a column
+ * added up, the discount before the total, the rounding apart (D-368, printedInvoiceTotals). Its payments
+ * print beside its totals with what is still due.
  */
 export function buildInvoicePdfInput(source: {
   readonly business: PdfBusiness
@@ -774,30 +776,38 @@ export function buildInvoicePdfInput(source: {
   const digits = CURRENCY_DIGITS[inv.currency] ?? 2
   // A tax document always prints its fils (whole amounts only on other documents).
   const money = (value: string) => formatAmount(value, digits, business.wholeAmounts && !tax)
-  const zero = (value: string) => compareDecimal(value, '0') === 0
   labels ??= labelsOf()
   const images = source.images
   const known = (key: string | null) => (key !== null && key in images ? key : null)
-  const includesVat = (line: PdfQuotationLine) =>
-    inv.vatRegistered &&
-    line.priceIncludesVat &&
-    line.vatRate !== null &&
-    compareDecimal(line.vatRate, '0') > 0
   const vatColumn = tax ? printedVatColumn(inv.lines) : null
+  // Each row: unit price × qty − discount = before VAT (the total when its price includes VAT); before
+  // VAT + VAT = total; its discount holds its share of the document's discount and "Round the total".
+  // The totals read with the rows: each amount a column added up (D-368).
+  const printed = printedInvoiceTotals(
+    inv.lines.map((line) => ({
+      qty: line.qty,
+      unitPrice: line.unitPrice,
+      priceIncludesVat: inv.vatRegistered && line.priceIncludesVat,
+      vatRate: line.vatRate,
+      net: line.net,
+      vat: line.vat,
+      total: line.total,
+    })),
+    {
+      tax,
+      discountTotal: inv.discountTotal,
+      adjustment: inv.adjustment,
+      net: inv.netTotal,
+      rates: tax ? inv.vatRates : [],
+      total: inv.total,
+      roundingDifference: inv.roundingDifference,
+      payable: inv.payable,
+      paid: sumDecimals(inv.payments.map((p) => p.amount)),
+    },
+    inv.currency as CurrencyCode,
+  )
   const lines: DocumentPdfLine[] = inv.lines.map((line, i) => {
-    // Unit price × qty − discount = before VAT (the total when its price includes VAT); before VAT +
-    // VAT = total. Its discount holds its share of the document's discount and "Round the total".
-    const row = printedRow(
-      {
-        qty: line.qty,
-        unitPrice: line.unitPrice,
-        priceIncludesVat: inv.vatRegistered && line.priceIncludesVat,
-        vatRate: line.vatRate,
-        net: line.net,
-        total: line.total,
-      },
-      inv.currency as CurrencyCode,
-    )
+    const row = printed.rows[i]!
     return {
       no: i + 1,
       area:
@@ -823,88 +833,16 @@ export function buildInvoicePdfInput(source: {
       includesVat: row.includesVat,
     }
   })
-
-  const lineDiscounts = sumDecimals(inv.lines.map((line) => line.lineDiscount))
-  const printed = printedSubtotal(
-    inv.lines.map((line) => ({
-      amount: subtractDecimals(line.subtotal, line.lineDiscount) as Money,
-      priceIncludesVat: includesVat(line),
-      vatRate: line.vatRate as Percent | null,
-    })),
-    {
-      documentDiscount: subtractDecimals(inv.discountTotal, lineDiscounts) as Money,
-      net: inv.netTotal as Money,
-      adjustment: inv.adjustment as Money,
-    },
-    inv.currency as CurrencyCode,
-  )
-  const rows: DocumentPdfTotalRow[] = []
-  const hasDiscount = !zero(printed.discount)
-  const hasAdjustment = !zero(inv.adjustment)
-  const hasDifference = !zero(inv.roundingDifference)
-  if (hasDiscount || hasAdjustment) {
-    rows.push({
-      label: both('pdf.totals.subtotal'),
-      amount: money(printed.subtotal),
-      strong: false,
-    })
-  }
-  if (hasDiscount) {
-    rows.push({
-      label: both('pdf.totals.discount'),
-      amount: money(subtractDecimals('0', printed.discount)),
-      strong: false,
-    })
-  }
-  if (hasAdjustment) {
-    rows.push({
-      label: both('pdf.totals.adjustment'),
-      amount: money(inv.adjustment),
-      strong: false,
-    })
-  }
-  if (tax) {
-    rows.push({ label: both('pdf.totals.net'), amount: money(inv.netTotal), strong: false })
-    rows.push(
-      ...vatRows(inv.vatRates, money, {
-        standard: 'pdf.totals.vatRate',
-        zeroRated: 'pdf.totals.zeroRated',
-        exempt: 'pdf.totals.exempt',
-      }),
-    )
-  }
-  const paid = sumDecimals(inv.payments.map((p) => p.amount))
-  const owesAfter = !zero(paid)
-  rows.push({
-    label: both('pdf.totals.total'),
-    amount: money(inv.total),
-    strong: !hasDifference && !owesAfter,
-  })
-  if (hasDifference) {
-    rows.push({
-      label: both('pdf.totals.roundingDifference'),
-      amount: money(inv.roundingDifference),
-      strong: false,
-    })
-    rows.push({
-      label: both('pdf.totals.payable'),
-      amount: money(inv.payable),
-      strong: !owesAfter,
-    })
-  }
-  if (owesAfter) {
-    rows.push({
-      label: both('pdf.totals.paid'),
-      amount: money(subtractDecimals('0', paid)),
-      strong: false,
-    })
-    const due = subtractDecimals(inv.payable, paid)
-    rows.push({
-      label: both('pdf.totals.balanceDue'),
-      amount: money(compareDecimal(due, '0') < 0 ? '0' : due),
-      strong: true,
-    })
-  }
+  const rows: DocumentPdfTotalRow[] = printed.totals.map((row) => ({
+    label: both(
+      `pdf.totals.${row.label}`,
+      row.rate
+        ? { rate: formatQuantity(row.rate.vatRate ?? '0'), taxable: money(row.rate.taxable) }
+        : {},
+    ),
+    amount: money(row.amount),
+    strong: row.strong,
+  }))
 
   const references: DocumentPdfReference[] = []
   if (inv.supplyDate !== inv.issueDate) {

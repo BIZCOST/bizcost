@@ -10,9 +10,49 @@ import type { QuotationTotalsValues } from './totals'
 // and, when something comes off it, the discount and the "Round the total" adjustment, in one basis
 // with the total before VAT (before VAT when a price includes VAT, D-296), so the rows add up;
 // for a VAT-registered business the total before VAT and the VAT of each rate; the total; and when
-// no VAT rate could reach the total wanted, the rounding difference and the amount to pay.
+// no VAT rate could reach the total wanted, the rounding difference and the amount to pay. The invoice
+// draft editor shows the same (its lists have no Discount column); an invoice's page shows D-368's
+// block through the same list (invoices/invoice-totals.tsx).
 
 const zero = (value: string) => compareDecimal(value, '0') === 0
+
+/** A row of a totals list: its `data-total` key, its label and its amount (a decimal string). */
+export interface TotalsRow {
+  readonly key: string
+  readonly label: string
+  readonly value: string
+  /** The total or the amount to pay, set apart. */
+  readonly strong?: boolean
+}
+
+/** A document's totals, a row each (a quotation's and an invoice's, D-368). */
+export function TotalsList({
+  rows,
+  money,
+}: {
+  rows: readonly TotalsRow[]
+  money: (amount: string) => string
+}) {
+  return (
+    <dl className="space-y-1.5 text-sm">
+      {rows.map((row) => (
+        <div
+          key={row.key}
+          data-total={row.key}
+          className={cn(
+            'flex items-baseline justify-between gap-4',
+            row.strong && 'border-t pt-2 text-base font-semibold',
+          )}
+        >
+          <dt className={row.strong ? undefined : 'min-w-0 text-muted-foreground'}>{row.label}</dt>
+          <dd className="shrink-0 tabular-nums">
+            <bdi>{money(row.value)}</bdi>
+          </dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
 
 export function QuotationTotals({
   values,
@@ -25,7 +65,7 @@ export function QuotationTotals({
 }) {
   const { t } = useTranslation()
   const quantity = useFormatQuantity()
-  const rows: { key: string; label: string; value: string; strong?: boolean }[] = []
+  const rows: TotalsRow[] = []
   const hasDiscount = !zero(values.discount)
   const hasAdjustment = !zero(values.adjustment)
   const hasDifference = !zero(values.difference)
@@ -84,23 +124,5 @@ export function QuotationTotals({
       strong: true,
     })
   }
-  return (
-    <dl className="space-y-1.5 text-sm">
-      {rows.map((row) => (
-        <div
-          key={row.key}
-          data-total={row.key}
-          className={cn(
-            'flex items-baseline justify-between gap-4',
-            row.strong && 'border-t pt-2 text-base font-semibold',
-          )}
-        >
-          <dt className={row.strong ? undefined : 'min-w-0 text-muted-foreground'}>{row.label}</dt>
-          <dd className="shrink-0 tabular-nums">
-            <bdi>{money(row.value)}</bdi>
-          </dd>
-        </div>
-      ))}
-    </dl>
-  )
+  return <TotalsList rows={rows} money={money} />
 }

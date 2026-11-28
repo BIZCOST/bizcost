@@ -15,6 +15,7 @@
     "@playwright/test": "catalog:",
     "@types/node": "catalog:",
     "eslint": "catalog:",
+    "pdfjs-dist": "catalog:",
     "postgres": "catalog:",
     "typescript": "catalog:"
   }

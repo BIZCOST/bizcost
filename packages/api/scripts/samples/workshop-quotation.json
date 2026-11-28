@@ -247,6 +247,10 @@
       "en": "Rounding adjustment",
       "ar": "تعديل لتقريب الإجمالي"
     },
+    "totals.vatIncluded": {
+      "en": "VAT included in prices",
+      "ar": "الضريبة المشمولة في الأسعار"
+    },
     "totals.net": {
       "en": "Total before VAT",
       "ar": "الإجمالي قبل الضريبة"

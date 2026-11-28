@@ -940,3 +940,178 @@ test("the factory's deposit invoice and its customer's statement", async ({ brow
   await expectSound(page, 'ar')
   await shot(page, 'invoices-ar-375-new')
 })
+
+/** The text of a PDF (pdf.js, as the API's tests read it), its runs joined by spaces. */
+async function pdfText(base64: string): Promise<string> {
+  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs')
+  const loading = getDocument({
+    data: new Uint8Array(Buffer.from(base64, 'base64')),
+    useSystemFonts: false,
+  })
+  const document = await loading.promise
+  const parts: string[] = []
+  for (let n = 1; n <= document.numPages; n++) {
+    const content = await (await document.getPage(n)).getTextContent()
+    for (const item of content.items) if ('str' in item) parts.push(item.str)
+  }
+  await loading.destroy()
+  return parts.join(' ').normalize('NFKC')
+}
+
+/** The totals' rows on the invoice page, in order: each `data-total` key and its text. */
+async function totalsRows(page: Page): Promise<string[][]> {
+  await expect(page.locator('[data-total="total"]:visible')).toBeVisible()
+  return page
+    .locator('[data-total]:visible')
+    .evaluateAll((rows) =>
+      rows.map((row) => [
+        row.getAttribute('data-total') ?? '',
+        (row as HTMLElement).innerText.replace(/[\s‎‏⁦-⁩]+/g, ' ').trim(),
+      ]),
+    )
+}
+
+test("an invoice's totals read with its rows (D-368): prices with VAT 10 % off on the page and in its PDF; a plain invoice says no VAT", async ({
+  browser,
+}) => {
+  test.setTimeout(600_000)
+  const page = await open(browser, DESKTOP, 'en', 'Rana')
+  const businessId = await createBusinessIn(page, 'Totals Interiors', FITOUT_ANSWERS, 'en')
+  const buyer = await customer(page, businessId, { name: 'Gulf Towers LLC', kind: 'business' })
+
+  // 10 dining chairs at 105.00 with VAT, 10 % off the invoice: the row reads 10 × 105.00 − 105.00 =
+  // 945.00 (900.00 + 45.00), and the totals add its columns up: 1,050.00 − 105.00 − 45.00 = 900.00.
+  const draft = await ok(
+    callApi<{ id: string }>(
+      page,
+      'invoice.create',
+      {
+        id: randomUUID(),
+        customerId: buyer,
+        lines: [
+          {
+            id: randomUUID(),
+            productId: null,
+            description: 'Dining chair',
+            qty: '10',
+            unitPrice: '105',
+            priceIncludesVat: true,
+          },
+        ],
+        discount: { percent: '10' },
+      },
+      { businessId },
+    ),
+    'invoice.create',
+  )
+  await page.goto(`/b/${businessId}/invoices/${draft.id}`)
+  await expect(page.getByRole('heading', { level: 1, name: 'Draft Tax Invoice' })).toBeVisible()
+  await expect(
+    page.locator('[data-quotation-line] [data-invoice-amount="discount"]:visible'),
+  ).toHaveText('105.00')
+  expect(await totalsRows(page)).toEqual([
+    ['subtotal', 'Subtotal AED 1,050.00'],
+    ['discount', 'Discount -AED 105.00'],
+    ['vatIncluded', 'VAT included in prices -AED 45.00'],
+    ['net', 'Total before VAT AED 900.00'],
+    ['vat-standard-5', 'VAT 5% on AED 900.00 AED 45.00'],
+    ['total', 'Total AED 945.00'],
+  ])
+  await expectSound(page, 'en')
+  await shot(page, 'invoices-en-1440-totals-vat-inclusive')
+
+  // Its draft PDF prints the same rows.
+  const pdf = await ok(
+    callApi<{ base64: string }>(page, 'invoice.pdf', { id: draft.id }, { businessId }),
+    'invoice.pdf',
+  )
+  const text = await pdfText(pdf.base64)
+  let at = text.indexOf('Subtotal')
+  expect(at, 'Subtotal').toBeGreaterThanOrEqual(0)
+  for (const part of [
+    '1,050.00',
+    'Discount',
+    '-105.00',
+    'VAT included in prices',
+    '-45.00',
+    'Total before VAT',
+    '900.00',
+    'VAT 5% on 900.00',
+    '45.00',
+    '945.00',
+  ]) {
+    const next = text.indexOf(part, at)
+    expect(next, part).toBeGreaterThanOrEqual(at)
+    at = next
+  }
+
+  // In Arabic, the same rows in the page's language.
+  await setLanguage(page, 'ar')
+  await page.reload()
+  await expect(page.locator('html')).toHaveAttribute('lang', 'ar')
+  const arabic = await totalsRows(page)
+  expect(arabic.map(([key]) => key)).toEqual([
+    'subtotal',
+    'discount',
+    'vatIncluded',
+    'net',
+    'vat-standard-5',
+    'total',
+  ])
+  expect(arabic[2]![1]).toContain('الضريبة المشمولة في الأسعار')
+  expect(arabic[2]![1]).toContain('45.00')
+  await expectSound(page, 'ar')
+
+  // A plain invoice (not registered for VAT): Subtotal, Discount, Total, and no VAT or «ضريبة».
+  await setLanguage(page, 'en')
+  const plainBusiness = await createBusinessIn(page, 'Totals Designs', DESIGNER_ANSWERS, 'en')
+  const client = await customer(page, plainBusiness, {
+    name: 'Bloom Florists LLC',
+    kind: 'business',
+  })
+  const plainDraft = await ok(
+    callApi<{ id: string }>(
+      page,
+      'invoice.create',
+      {
+        id: randomUUID(),
+        customerId: client,
+        lines: [
+          {
+            id: randomUUID(),
+            productId: null,
+            description: 'Brand identity',
+            qty: '2',
+            unitPrice: '500',
+            discount: { amount: '100' },
+          },
+          {
+            id: randomUUID(),
+            productId: null,
+            description: 'Business cards',
+            qty: '1',
+            unitPrice: '250.50',
+          },
+        ],
+        discount: { percent: '10' },
+      },
+      { businessId: plainBusiness },
+    ),
+    'invoice.create',
+  )
+  for (const locale of ['en', 'ar'] as const) {
+    await setLanguage(page, locale)
+    await page.goto(`/b/${plainBusiness}/invoices/${plainDraft.id}`)
+    await expect(page.locator('html')).toHaveAttribute('lang', locale)
+    const rows = await totalsRows(page)
+    expect(rows.map(([key]) => key)).toEqual(['subtotal', 'discount', 'total'])
+    const said = rows.map(([, row]) => row).join(' ')
+    expect(said).toContain('1,250.50')
+    expect(said).toContain('215.05')
+    expect(said).toContain('1,035.45')
+    expect(said).not.toMatch(/\bVAT\b|\btax\b/i)
+    expect(said).not.toContain('ضريب')
+    await expectSound(page, locale)
+    await shot(page, `invoices-${locale}-1440-totals-plain`)
+  }
+})

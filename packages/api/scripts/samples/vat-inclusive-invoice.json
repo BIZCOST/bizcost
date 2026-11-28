@@ -247,6 +247,10 @@
       "en": "Rounding adjustment",
       "ar": "تعديل لتقريب الإجمالي"
     },
+    "totals.vatIncluded": {
+      "en": "VAT included in prices",
+      "ar": "الضريبة المشمولة في الأسعار"
+    },
     "totals.net": {
       "en": "Total before VAT",
       "ar": "الإجمالي قبل الضريبة"
@@ -790,7 +794,7 @@
         "en": "Subtotal",
         "ar": "المجموع الفرعي"
       },
-      "amount": "6,325.00",
+      "amount": "6,772.50",
       "strong": false
     },
     {
@@ -798,7 +802,7 @@
         "en": "Discount",
         "ar": "الخصم"
       },
-      "amount": "-632.50",
+      "amount": "-795.38",
       "strong": false
     },
     {
@@ -806,7 +810,15 @@
         "en": "Rounding adjustment",
         "ar": "تعديل لتقريب الإجمالي"
       },
-      "amount": "-25.83",
+      "amount": "-27.12",
+      "strong": false
+    },
+    {
+      "label": {
+        "en": "VAT included in prices",
+        "ar": "الضريبة المشمولة في الأسعار"
+      },
+      "amount": "-283.33",
       "strong": false
     },
     {

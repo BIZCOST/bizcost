@@ -1,7 +1,10 @@
 import { readFileSync } from 'node:fs'
 import {
+  applyDeductions,
   compareDecimal,
   computeSale,
+  deductionsOf,
+  partOfRates,
   proportionOf,
   saleError,
   solveRoundAmount,
@@ -962,6 +965,318 @@ describe('as drawn', () => {
     for (const page of pages.filter((p) => named(p.runs, /^Work item \d+$/).length > 0)) {
       expect(named(page.runs, /^Area \d+$/).length).toBeGreaterThan(0)
       expect(named(page.runs, /^VAT 5%$/).length).toBeGreaterThan(0)
+    }
+  }, 60_000)
+})
+
+// ---------------------------------------------------------------------------------------------------
+// The totals read with the rows (D-368; the owner's decision 5B, D-367)
+// ---------------------------------------------------------------------------------------------------
+
+/** The totals block as printed: each row's English label and its amount as a decimal string. */
+const printedTotals = (printed: DocumentPdfInput) =>
+  printed.totals.map((row) => ({ label: row.label.en, amount: plain(row.amount) }))
+const VAT_ROW = /^(VAT \d[\d.]*% on |Zero-rated, on |Exempt, on )/
+
+const neg = (value: string) => subtractDecimals('0', value)
+
+/** The final invoice of `invoice`'s work after a deposit invoice of `share` % of it (D-302). */
+function withDeposit(invoice: PdfInvoice, amounts: SaleAmounts, share: number): PdfInvoice {
+  const part = proportionOf(amounts.total, String(share), '100', 2)
+  if (compareDecimal(part, '0') <= 0) return invoice
+  const deposit = partOfRates(amounts.rates, [], part as Money, 'AED')
+  const deductions = deductionsOf([{ id: 'deposit', rates: deposit }])
+  const after = applyDeductions(amounts.rates, deductions, 'AED')
+  if (typeof after === 'string') return invoice
+  return {
+    ...invoice,
+    subtotal: sumDecimals([invoice.subtotal, ...deductions.map((d) => neg(d.net))]),
+    netTotal: after.net,
+    vatTotal: after.vat,
+    total: after.total,
+    payable: sumDecimals([after.total, amounts.roundingDifference]),
+    vatRates: after.rates,
+    lines: [
+      ...invoice.lines,
+      ...deductions.map((d): PdfInvoiceLine => ({
+        kind: 'deduction',
+        area: null,
+        title: 'Less deposit invoice INV-0005',
+        details: null,
+        note: null,
+        qty: '-1',
+        unit: null,
+        unitPrice: d.net,
+        subtotal: neg(d.net),
+        lineDiscount: '0',
+        net: neg(d.net),
+        vat: neg(d.vat),
+        total: neg(sumDecimals([d.net, d.vat])),
+        priceIncludesVat: false,
+        vatCategory: d.vatCategory,
+        vatRate: d.vatRate,
+        picture: null,
+      })),
+    ],
+  }
+}
+
+const printInvoice = (invoice: PdfInvoice, locale: 'en' | 'ar' = 'en') =>
+  buildInvoicePdfInput({
+    business: business({
+      locale,
+      vatRegistered: invoice.vatRegistered,
+      trn: invoice.vatRegistered ? '100123456700003' : null,
+    }),
+    invoice,
+    customer,
+    businessImages: { logo: null, signature: null, stamp: null },
+    images: {},
+  })
+
+/** Each amount of the totals is a column added up, and reading down each step is one + or −. */
+function expectTotalsRead(printed: DocumentPdfInput, tax: boolean): void {
+  const rows = printedTotals(printed)
+  const get = (label: string) => rows.find((row) => row.label === label)?.amount
+  const same = (a: string, b: string, said: string) => expect(compareDecimal(a, b), said).toBe(0)
+  const lines = printed.lines
+  // Subtotal = Σ unit price × qty (a deposit taken off: 1 × its price below zero).
+  const subtotal = get('Subtotal')
+  if (subtotal !== undefined) {
+    const asTyped = lines.map((l) => proportionOf(plain(l.unitPrice), plain(l.qty), '1', 2))
+    same(subtotal, sumDecimals(asTyped), 'Subtotal')
+  }
+  // Discount + Rounding adjustment = −Σ the Discount column (neither printed: it is 0).
+  const off = sumDecimals([get('Discount') ?? '0', get('Rounding adjustment') ?? '0'])
+  same(off, neg(sumDecimals(lines.map((l) => plain(l.discount)))), 'Discount column')
+  const total = get('Total')!
+  same(total, sumDecimals(lines.map((l) => plain(l.amount))), 'Total')
+  const included = get('VAT included in prices')
+  if (tax) {
+    const inPrices = lines.filter((l) => l.includesVat).map((l) => plain(l.vatAmount))
+    if (included !== undefined) same(included, neg(sumDecimals(inPrices)), 'VAT included')
+    const net = get('Total before VAT')!
+    same(net, sumDecimals(lines.map((l) => plain(l.beforeVat))), 'Total before VAT')
+    const vat = rows.filter((row) => VAT_ROW.test(row.label)).map((row) => row.amount)
+    same(sumDecimals(vat), sumDecimals(lines.map((l) => plain(l.vatAmount))), 'VAT')
+    same(sumDecimals([net, ...vat]), total, 'net + VAT')
+  } else {
+    expect(included).toBeUndefined()
+    expect(get('Total before VAT')).toBeUndefined()
+    expect(rows.filter((row) => VAT_ROW.test(row.label))).toEqual([])
+  }
+  if (subtotal !== undefined) {
+    const steps = [subtotal, get('Discount') ?? '0', get('Rounding adjustment') ?? '0']
+    same(
+      sumDecimals([...steps, included ?? '0']),
+      tax ? get('Total before VAT')! : total,
+      'Subtotal + Discount + Rounding adjustment + VAT included',
+    )
+  }
+  const payable = get('Amount to pay') ?? total
+  same(sumDecimals([total, get('Rounding difference') ?? '0']), payable, 'Amount to pay')
+  const due = get('Balance due')
+  if (due !== undefined) {
+    const left = sumDecimals([payable, get('Paid')!])
+    same(due, compareDecimal(left, '0') < 0 ? '0' : left, 'Balance due')
+  }
+  expect(printed.totals.map((row) => row.strong)).toEqual(
+    printed.totals.map((_, i) => i === printed.totals.length - 1),
+  )
+}
+
+describe('the totals read with the rows (D-368)', () => {
+  it('as printed: each amount a column added up, one + or − a step (tax and plain, deposits, payments)', () => {
+    fc.assert(
+      fc.property(
+        generated,
+        fc.boolean(),
+        fc.option(fc.integer({ min: 50, max: 150 }), { nil: null }),
+        fc.option(fc.integer({ min: 1, max: 99 }), { nil: null }),
+        fc.integer({ min: 0, max: 130 }),
+        (typed, registered, percent, deposit, paidShare) => {
+          const input = { ...typed, vatRegistered: registered }
+          fc.pre(saleError(input, 'AED') === null)
+          let amounts = computeSale(input, 'AED')
+          if (percent !== null) {
+            const wanted = proportionOf(amounts.total, String(percent), '100', 2)
+            amounts = solveRoundAmount(input, wanted as Money, 'AED').sale
+          }
+          let invoice = invoiceOf(input, amounts)
+          if (deposit !== null) invoice = withDeposit(invoice, amounts, deposit)
+          const paid = proportionOf(invoice.payable, String(paidShare), '100', 2)
+          invoice = {
+            ...invoice,
+            payments:
+              compareDecimal(paid, '0') === 0
+                ? []
+                : [{ date: '2026-10-20', method: 'bank_transfer', reference: null, amount: paid }],
+          }
+          expectTotalsRead(printInvoice(invoice), registered)
+        },
+      ),
+      { numRuns: 300 },
+    )
+  })
+
+  it("D-360's two limits now read: both kinds of discount, and prices with VAT 10 % off", () => {
+    const g4: SaleInput = {
+      vatRegistered: true,
+      lines: [item('2', '500', { discount: { amount: '100' as Money } }), item('1', '250.50')],
+      discount: { percent: '10' as Percent },
+    }
+    const four = invoicePdf(g4)
+    expect(four.lines.map((l) => l.discount)).toEqual(['190.00', '25.05'])
+    expect(printedTotals(four)).toEqual([
+      { label: 'Subtotal', amount: '1250.50' },
+      { label: 'Discount', amount: '-215.05' },
+      { label: 'Total before VAT', amount: '1035.45' },
+      { label: 'VAT 5% on 1,035.45', amount: '51.77' },
+      { label: 'Total', amount: '1087.22' },
+    ])
+    expect(four.totals[1]!.label.ar).toBe('الخصم')
+    const g5: SaleInput = {
+      vatRegistered: true,
+      lines: [item('10', '105', { priceIncludesVat: true })],
+      discount: { percent: '10' as Percent },
+    }
+    const five = invoicePdf(g5, { locale: 'ar' })
+    expect(five.lines[0]).toMatchObject({ discount: '105.00', amount: '945.00', includesVat: true })
+    expect(five.totals.map((row) => [row.label.en, row.label.ar, row.amount])).toEqual([
+      ['Subtotal', 'المجموع الفرعي', '1,050.00'],
+      ['Discount', 'الخصم', '-105.00'],
+      ['VAT included in prices', 'الضريبة المشمولة في الأسعار', '-45.00'],
+      ['Total before VAT', 'الإجمالي قبل الضريبة', '900.00'],
+      ['VAT 5% on 900.00', 'ضريبة القيمة المضافة 5% على 900.00', '45.00'],
+      ['Total', 'الإجمالي', '945.00'],
+    ])
+    expectTotalsRead(five, true)
+  })
+
+  it('a plain invoice: Subtotal, Discount, Rounding adjustment, Total; whole amounts as set', () => {
+    const input: SaleInput = {
+      vatRegistered: false,
+      lines: [item('2', '500', { discount: { amount: '100' as Money } }), item('1', '250.50')],
+      discount: { percent: '10' as Percent },
+    }
+    const printed = invoicePdf(input, { wanted: '1000.00' })
+    expect(printedTotals(printed)).toEqual([
+      { label: 'Subtotal', amount: '1250.50' },
+      { label: 'Discount', amount: '-215.05' },
+      { label: 'Rounding adjustment', amount: '-35.45' },
+      { label: 'Total', amount: '1000.00' },
+    ])
+    const whole = invoicePdf(
+      {
+        vatRegistered: false,
+        lines: [item('2', '1250', { discount: { amount: '100' as Money } })],
+      },
+      { wholeAmounts: true },
+    )
+    expect(whole.totals.map((row) => row.amount)).toEqual(['2,500', '-100', '2,400'])
+  })
+
+  /** The labels of the totals in the order a reader meets them, in the text as drawn. */
+  async function expectInOrder(pdf: Uint8Array, labels: readonly string[]) {
+    const text = normalizeText(await pdfFullText(pdf))
+    let at = text.indexOf('Subtotal')
+    expect(at, 'Subtotal').toBeGreaterThan(0)
+    for (const label of labels) {
+      const next = text.indexOf(label, at)
+      expect(next, `${label} after the one before it`).toBeGreaterThanOrEqual(at)
+      at = next + 1
+    }
+  }
+
+  it('drawn in both languages: the labels in order, on a G5- and a G19-shaped invoice', async () => {
+    const g5: SaleInput = {
+      vatRegistered: true,
+      lines: [item('10', '105', { priceIncludesVat: true })],
+      discount: { percent: '10' as Percent },
+    }
+    const g19: SaleInput = {
+      vatRegistered: true,
+      lines: [
+        item('2', '500', { discount: { amount: '100' as Money } }),
+        item('1', '262.50', { priceIncludesVat: true }),
+      ],
+    }
+    for (const locale of ['en', 'ar'] as const) {
+      await expectInOrder(await render(invoicePdf(g5, { locale })), [
+        'Subtotal',
+        'Discount',
+        'VAT included in prices',
+        'Total before VAT',
+        'VAT 5% on 900.00',
+        'Total',
+      ])
+      const nineteen = invoicePdf(g19, { locale, wanted: '1300.00' })
+      expect(nineteen.totals.map((row) => row.amount)).toEqual([
+        '1,262.50',
+        '-100.00',
+        '89.05',
+        '-13.46',
+        '1,238.09',
+        '61.90',
+        '1,299.99',
+        '0.01',
+        '1,300.00',
+      ])
+      await expectInOrder(await render(nineteen), [
+        'Subtotal',
+        'Discount',
+        'Rounding adjustment',
+        'VAT included in prices',
+        'Total before VAT',
+        'VAT 5% on 1,238.09',
+        'Total',
+        'Rounding difference',
+        'Amount to pay',
+      ])
+    }
+  }, 60_000)
+
+  it('"VAT included in prices" fits or wraps in its cell beside sixteen-digit amounts', async () => {
+    const input: SaleInput = {
+      vatRegistered: true,
+      lines: [
+        item('999', '9999999999999', { priceIncludesVat: true }),
+        item('1', '450', { priceIncludesVat: true }),
+      ],
+      discount: { percent: '5' as Percent },
+    }
+    for (const locale of ['en', 'ar'] as const) {
+      const printed = invoicePdf(input, { locale })
+      const included = printed.totals.find((row) => row.label.en === 'VAT included in prices')!
+      const pdf = await render(printed)
+      const [page] = await pdfRuns(pdf)
+      const amount = one(page!.runs, new RegExp(`^${included.amount.replace(/[.,]/g, '\\$&')}$`))
+      for (const run of page!.runs) {
+        expect(right(run), run.text).toBeLessThanOrEqual(PAGE_W - MARGIN + 1)
+        if (run === amount || Math.abs(run.y - amount.y) > 7) continue
+        const shared = Math.min(right(run), right(amount)) - Math.max(run.x, amount.x)
+        expect(shared, `${run.text} and ${included.amount}`).toBeLessThan(0.5)
+      }
+      const text = normalizeText(await pdfFullText(pdf)).replace(/[\s\p{Cf}]/gu, '')
+      expect(text).toContain('VATincludedinprices')
+    }
+  }, 60_000)
+
+  it('a plain invoice drawn: Subtotal, Discount, Rounding adjustment, never VAT, tax or «ضريبة»', async () => {
+    const input: SaleInput = {
+      vatRegistered: false,
+      lines: [item('2', '500', { discount: { amount: '100' as Money } }), item('1', '250.50')],
+      discount: { percent: '10' as Percent },
+    }
+    for (const locale of ['en', 'ar'] as const) {
+      const pdf = await render(invoicePdf(input, { locale, wanted: '1000.00' }))
+      const text = normalizeText(await pdfFullText(pdf))
+      expect(text).toContain('Subtotal')
+      expect(text).toContain('Rounding adjustment')
+      expect(text).toContain('-215.05')
+      expect(text).not.toMatch(/\bVAT\b/i)
+      expect(text).not.toMatch(/\btax\b/i)
+      expect(text).not.toContain(normalizeText('ضريب'))
     }
   }, 60_000)
 })

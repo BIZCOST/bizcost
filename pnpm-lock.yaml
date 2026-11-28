@@ -684,6 +684,9 @@ importers:
       eslint:
         specifier: 'catalog:'
         version: 10.11.0(jiti@2.7.0)
+      pdfjs-dist:
+        specifier: 'catalog:'
+        version: 6.3.289
       postgres:
         specifier: 'catalog:'
         version: 3.4.9

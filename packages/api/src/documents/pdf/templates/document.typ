@@ -1157,21 +1157,48 @@
   )
 }
 
-// Step 8: the payments an invoice has received, on the same page as its totals.
+// The totals' width, and the start side's beside them (the payment stages, the payments, a reason).
+#let totals-w = 90mm
+#let side-w = content-w - totals-w - 7mm
+
+// Step 8: the payments an invoice has received, on the same page as its totals. Date | Method |
+// Reference | Amount while every cell fits on one line in the side's width (measured); else (a long
+// note, an amount of many digits) the note goes under its method, muted, wrapped where its cell is full
+// (`fit`), so the free-text note never squeezes the method's column to nothing and nothing prints over
+// anything (D-370; D-295).
 #let payments = data.at("payments", default: ())
+#let pay-date(p) = if p.date == none { [] } else { first(p.date) }
+#let pay-method(p) = if "text" in p.method { iso(p.method) } else { first(p.method) }
+#let pay-amount(p) = ltr-iso(p.amount, weight: "bold")
+#let pay-date-head = (L("payments.date", en: "Date", ar: "التاريخ"), auto)
+#let pay-amount-head = (L("payments.amount", en: "Amount", ar: "المبلغ"), auto)
+#let pay-method-head(width) = (L("payments.method", en: "Method", ar: "الطريقة"), width)
+#let payments-four(method-w) = small-table(
+  (pay-date-head, pay-method-head(method-w), (L("payments.reference", en: "Reference", ar: "المرجع"), auto), pay-amount-head),
+  payments.map(p => (
+    pay-date(p),
+    pay-method(p),
+    if p.reference == none { [] } else { ltr-iso(p.reference, fill: body-ink) },
+    pay-amount(p),
+  )),
+  nums: (3,),
+)
+#let payments-three = small-table(
+  (pay-date-head, pay-method-head(1fr), pay-amount-head),
+  payments.map(p => (
+    pay-date(p),
+    if p.reference == none { pay-method(p) } else {
+      stack(dir: ttb, spacing: 1.6mm, align(ds, pay-method(p)), layout(cell =>
+        ltr-wrap(fit((text: p.reference, dir: "ltr"), cell.width, 8pt).text, fill: muted, size: 7.4pt)))
+    },
+    pay-amount(p),
+  )),
+  nums: (2,),
+)
 #let payments-block = if payments.len() > 0 {
   caption(L("payments.title", en: "Payments received", ar: "الدفعات المستلمة"))
-  small-table(
-    ((L("payments.date", en: "Date", ar: "التاريخ"), auto), (L("payments.method", en: "Method", ar: "الطريقة"), 1fr),
-     (L("payments.reference", en: "Reference", ar: "المرجع"), auto), (L("payments.amount", en: "Amount", ar: "المبلغ"), auto)),
-    payments.map(p => (
-      if p.date == none { [] } else { first(p.date) },
-      if "text" in p.method { iso(p.method) } else { first(p.method) },
-      if p.reference == none { [] } else { ltr-iso(p.reference, fill: body-ink) },
-      ltr-iso(p.amount, weight: "bold"),
-    )),
-    nums: (3,),
-  )
+  // Measured with no width limit: every cell on one line.
+  context if measure(payments-four(auto)).width <= side-w { payments-four(1fr) } else { payments-three }
 }
 
 // Step 8: a credit note's reason (ER Art. 60(1)(f)): its kind, then the explanation as typed.
@@ -1276,8 +1303,6 @@
 )) }
 
 #let side = (stages-block, payments-block, reason-block, validity-block).filter(x => x != none)
-#let totals-w = 90mm
-#let side-w = content-w - totals-w - 7mm
 
 #v(1.2mm)
 #context {

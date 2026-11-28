@@ -1,6 +1,12 @@
 import { readFileSync } from 'node:fs'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { breakable, buildQuotationPdfInput, type PdfQuotationLine } from './build'
+import {
+  breakable,
+  buildInvoicePdfInput,
+  buildQuotationPdfInput,
+  type PdfPayment,
+  type PdfQuotationLine,
+} from './build'
 import { pdfImageInfo } from './images'
 import type { DocumentPdfImage } from './input'
 import { normalizeText, pdfFullText, pdfGlyphCount, pdfRuns, type PlacedRun } from './text-layer'
@@ -302,6 +308,193 @@ describe('text typed to run out of its cell stays in it', () => {
     // Letters are counted as they show (a letter with its marks is one).
     expect(breakable('é'.normalize('NFD').repeat(21), 20).split('\u200B')).toHaveLength(2)
   })
+})
+
+// The payments an invoice received, beside its totals (D-370): a payment's note is free text (up to
+// 500 letters) and its amount can be very large, so neither may squeeze another column to nothing.
+describe('the payments beside the totals never print over each other', () => {
+  /** The side beside the totals: the content's width less the totals (90 mm) and the gap (7 mm). */
+  const SIDE_W = (210 - 2 * 14 - 90 - 7) * MM
+  const TOTALS_W = 90 * MM
+  const NOTE_26 = 'Cheque 000123 Emirates NBD'
+  const NOTE_500 =
+    'Cheque 000123 Emirates NBD, paid in at the Al Quoz branch for the joinery works; '
+      .repeat(7)
+      .slice(0, 500)
+  const HUGE = '1234567890123456.78'
+
+  function invoiceWithPayments(locale: 'en' | 'ar', payments: readonly PdfPayment[]) {
+    const input = buildInvoicePdfInput({
+      business: {
+        legalName: 'Modern Touch Interiors',
+        legalNameAr: 'لمسة عصرية للديكور',
+        locale,
+        vatRegistered: true,
+        trn: '100123456700003',
+        phone: '+971 4 555 0142',
+        phone2: null,
+        email: 'hello@moderntouch.example',
+        addressLine: 'Warehouse 7, Al Quoz',
+        city: null,
+        emirate: 'dubai',
+        tradeLicenceNo: null,
+        accent: 'navy',
+        watermark: false,
+        wholeAmounts: false,
+        signatory: 'Abdullah Al Kaabi',
+        footer: null,
+      },
+      invoice: {
+        kind: 'tax_invoice',
+        number: 'INV-0042',
+        draft: false,
+        issueDate: '2026-10-20',
+        supplyDate: '2026-10-20',
+        dueDate: null,
+        lpo: null,
+        quotationNumber: null,
+        orderNumber: null,
+        currency: 'AED',
+        vatRegistered: true,
+        subtotal: '500.00',
+        discountTotal: '0',
+        adjustment: '0',
+        roundingDifference: '0',
+        netTotal: '500.00',
+        vatTotal: '25.00',
+        total: '525.00',
+        payable: '525.00',
+        vatRates: [{ vatCategory: 'standard', vatRate: '5', net: '500.00', vat: '25.00' }],
+        terms: null,
+        notes: null,
+        issuedAt: new Date(Date.UTC(2026, 9, 20, 9, 0, 0)),
+        payments,
+        lines: [
+          {
+            kind: 'item',
+            area: null,
+            title: 'Wall cladding',
+            details: null,
+            note: null,
+            qty: '1',
+            unit: 'piece',
+            unitPrice: '500.00',
+            subtotal: '500.00',
+            lineDiscount: '0',
+            net: '500.00',
+            vat: '25.00',
+            total: '525.00',
+            priceIncludesVat: false,
+            vatCategory: 'standard',
+            vatRate: '5',
+            picture: null,
+          },
+        ],
+      },
+      customer: {
+        name: 'Gulf Horizon Properties LLC',
+        phone: null,
+        trn: null,
+        addressLine: null,
+        city: null,
+        emirate: null,
+        showTrn: false,
+      },
+      businessImages: { logo: null, signature: null, stamp: null },
+      images: {},
+    })
+    return core.render({ data: JSON.stringify(input), images: [] })
+  }
+
+  const payment = (amount: string, reference: string | null): PdfPayment => ({
+    date: '2026-10-18',
+    method: 'bank_transfer',
+    reference,
+    amount,
+  })
+
+  /** The payments table's runs: from its caption down to the signatures, on its own side. */
+  async function paymentRuns(pdf: Uint8Array, locale: 'en' | 'ar') {
+    const pages = await pdfRuns(pdf)
+    const page = pages.find((p) => touching(p.runs, /^Payments received$/).length > 0)!
+    const caption = touching(page.runs, /^Payments received$/)[0]!
+    const signatures = Math.max(
+      ...touching(page.runs, /Modern Touch Interiors/)
+        .filter((run) => run.y < caption.y)
+        .map((run) => run.y),
+    )
+    const within = (run: PlacedRun, from: number, to: number) =>
+      run.x >= from - 1 && right(run) <= to + 1
+    const [sideFrom, totalsFrom] =
+      locale === 'en' ? [MARGIN, PAGE_W - MARGIN - TOTALS_W] : [PAGE_W - MARGIN - SIDE_W, MARGIN]
+    const side = (run: PlacedRun) => within(run, sideFrom, sideFrom + SIDE_W)
+    const runs = page.runs.filter((run) => run.y <= caption.y + 1 && run.y > signatures + 2)
+    // Each run is drawn on its side or in the totals, never across the gap or off the page.
+    for (const run of runs) {
+      expect(side(run) || within(run, totalsFrom, totalsFrom + TOTALS_W), run.text).toBe(true)
+    }
+    return runs.filter(side)
+  }
+
+  /**
+   * No two runs share any width where their letters could meet: baselines closer than 6 pt (8 pt text;
+   * a wrapped line, and a heading's second language, sit lower than that). A cell squeezed to nothing
+   * wraps its words onto lines between its neighbour's, so a check of one baseline alone misses it.
+   */
+  function expectApart(runs: readonly PlacedRun[]): void {
+    for (const [i, a] of runs.entries()) {
+      for (const b of runs.slice(i + 1)) {
+        if (Math.abs(a.y - b.y) >= 6) continue
+        const shared = Math.min(right(a), right(b)) - Math.max(a.x, b.x)
+        expect(shared, `${a.text} and ${b.text}`).toBeLessThan(0.5)
+      }
+    }
+  }
+
+  /** Every letter of `text` is drawn among `runs` (wrapped, never cut). */
+  function expectAllLetters(runs: readonly PlacedRun[], text: string): void {
+    const drawn = normalizeText(runs.map((run) => run.text).join(''))
+    const count = (within: string, letter: string) => within.split(letter).length - 1
+    for (const letter of new Set(text.replace(/\s/g, ''))) {
+      expect(count(drawn, letter), letter).toBeGreaterThanOrEqual(count(text, letter))
+    }
+  }
+
+  it('a short note keeps Date | Method | Reference | Amount, each on one line', async () => {
+    for (const locale of ['en', 'ar'] as const) {
+      const pdf = await invoiceWithPayments(locale, [payment('5000.00', 'FT-2610-0412')])
+      const runs = await paymentRuns(pdf, locale)
+      expectApart(runs)
+      // The note under its own heading, on its payment's line, as before D-370.
+      const reference = touching(runs, /^Reference$/)[0]!
+      const note = touching(runs, /^FT-2610-0412$/)[0]!
+      const amount = touching(runs, /^5,000\.00$/)[0]!
+      expect(Math.abs(note.y - amount.y)).toBeLessThan(2)
+      const start = locale === 'en' ? note.x - reference.x : right(note) - right(reference)
+      expect(Math.abs(start)).toBeLessThan(1)
+    }
+  }, 60_000)
+
+  it('a long note, a 500-letter one and sixteen-digit amounts: nothing touches, every letter printed', async () => {
+    const cases: readonly (readonly PdfPayment[])[] = [
+      [payment('5000.00', NOTE_26)],
+      [payment('5000.00', NOTE_500)],
+      [payment(HUGE, 'TT-88231')],
+      [payment(HUGE, NOTE_26), payment('5000.00', null)],
+      [payment(HUGE, NOTE_500)],
+    ]
+    for (const payments of cases) {
+      for (const locale of ['en', 'ar'] as const) {
+        const runs = await paymentRuns(await invoiceWithPayments(locale, payments), locale)
+        expectApart(runs)
+        for (const p of payments) if (p.reference) expectAllLetters(runs, p.reference)
+        const amounts = normalizeText(runs.map((run) => run.text).join(''))
+        if (payments.some((p) => p.amount === HUGE)) {
+          expect(amounts.replace(/[^\d.,]/g, '')).toContain('1,234,567,890,123,456.78')
+        }
+      }
+    }
+  }, 120_000)
 })
 
 describe('nothing taller than a page runs over the footer', () => {

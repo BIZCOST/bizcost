@@ -95,6 +95,17 @@ export {
   type PrintedRowInput,
   type PrintedVatColumn,
 } from './documents/printed-row'
+// An invoice's totals block read with its rows: each amount a column added up, the discount before the
+// total, the rounding apart. D-368.
+export {
+  printedInvoiceTotals,
+  type InvoiceTotalsDocument,
+  type InvoiceTotalsLabel,
+  type InvoiceTotalsLine,
+  type InvoiceTotalsRate,
+  type InvoiceTotalsRow,
+  type PrintedInvoiceTotals,
+} from './documents/printed-totals'
 // Refunds and credits (M3 Step 5): what is left of each line, by quantity or by amount, never more;
 // each later credit starts from the value its earlier ones left (VAT ER Art. 60); a credit note's VAT
 // once per rate on the running total of its invoice's credit notes (M3 Step 8 review).

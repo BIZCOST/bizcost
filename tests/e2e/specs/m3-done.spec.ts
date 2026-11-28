@@ -1878,6 +1878,20 @@ test('DoD: the fit-out company’s tax invoice INV-0001 from Q-0001 in Arabic on
   await expect(row(2, 'discount')).toHaveText('325.00')
   await expect(row(2, 'beforeVat')).toHaveText('2,925.00')
   await expect(row(0, 'discount')).toHaveText('0.00')
+  // The totals read with the rows (D-368): Subtotal 14,050.00 (Σ unit price × qty) and Discount
+  // −325.00 (Σ the rows' Discount cells), above 13,725.00, 686.25 and 14,411.25.
+  await expect(total(page, 'subtotal')).toContainText(money('ar', '14,050.00'))
+  await expect(total(page, 'discount')).toContainText(lessIn('ar', '325.00'))
+  expect(
+    await page
+      .locator('[data-total]:visible')
+      .evaluateAll((rows) => rows.map((r) => r.getAttribute('data-total'))),
+  ).toEqual(['subtotal', 'discount', 'net', 'vat-standard-5', 'total'])
+  const cells = await page
+    .locator('[data-quotation-line] [data-invoice-amount="discount"]:visible')
+    .allInnerTexts()
+  const fils = cells.reduce((sum, cell) => sum + BigInt(cell.replace(/[,.\s]/g, '')), 0n)
+  expect(fils).toBe(32500n)
   await expectSound(page, 'ar')
 
   // A credit note for 100 m² of the painting, its reason and event date; an event 15 days old says

@@ -2,7 +2,7 @@
 
 import { apiErrorKey, useTRPC } from '@bizcost/app-core'
 import type { InvoiceDto } from '@bizcost/contracts'
-import { newId, subtractDecimals, sumDecimals } from '@bizcost/domain'
+import { newId } from '@bizcost/domain'
 import type { I18nKey } from '@bizcost/i18n'
 import { useMutation } from '@tanstack/react-query'
 import {
@@ -32,8 +32,6 @@ import { PdfDialog } from '@/features/quotations/pdf-dialog'
 import { maySeePayments, mayRecordPayments } from '@/features/orders/data'
 import { hasModule } from '@/features/purchasing/data'
 import { Receipts } from '@/features/purchasing/receipts'
-import { QuotationTotals } from '@/features/quotations/quotation-totals'
-import { totalsOf } from '@/features/quotations/totals'
 import { CustomerPaymentsPanel } from '@/features/receivables/payments-panel'
 import { can, sectionPath } from '@/features/settings/sections'
 import { useBusinessContext } from '@/lib/trpc/client'
@@ -51,6 +49,7 @@ import { isScratch } from './invoice-draft'
 import { InvoiceHistory } from './invoice-history'
 import { lineHasLeft } from './invoice-line-rows'
 import { InvoiceLines } from './invoice-lines'
+import { InvoiceTotals } from './invoice-totals'
 import { useBillsSummary } from './invoice-words'
 import { IssueDialog, MissingList } from './issue-dialog'
 
@@ -108,7 +107,6 @@ export function InvoiceView({
 
   const listHref = `/b/${businessId}/invoices`
   const draft = invoice.status === 'draft'
-  const vat = invoice.vatRegistered
   const tax = invoice.kind === 'tax_invoice'
   const kindName = t(invoiceKindKey(invoice.kind))
   const number = invoice.number ? isolate(invoice.number) : ''
@@ -128,25 +126,6 @@ export function InvoiceView({
     draft && invoice.missing.some((m) => m === 'business_trn' || m === 'business_address')
   const supply = invoice.supplyDate ?? invoice.issueDate
   const bills = billsOf(invoice)
-  const totals = totalsOf({
-    currency: invoice.currency,
-    lines: invoice.lines.map((line) => ({
-      subtotal: line.subtotal,
-      discount: line.lineDiscount,
-      priceIncludesVat: line.priceIncludesVat,
-      vatRate: line.vatRate,
-    })),
-    documentDiscount: subtractDecimals(
-      invoice.discountTotal,
-      sumDecimals(invoice.lines.map((line) => line.lineDiscount)),
-    ),
-    adjustment: invoice.adjustment,
-    net: invoice.netTotal,
-    rates: invoice.vatRates,
-    total: invoice.total,
-    difference: invoice.roundingDifference,
-    payable: invoice.payable,
-  })
 
   /** What makes its sale count (Q3), as the page says it. */
   function countingNote(): string | null {
@@ -495,11 +474,8 @@ export function InvoiceView({
 
         <aside className="min-w-0 space-y-5">
           <Panel title={t('documents.invoices.editor.totalsTitle')}>
-            <QuotationTotals
-              values={totals}
-              vatRegistered={vat}
-              money={(amount) => money(amount, invoice.currency)}
-            />
+            {/* As its PDF prints them, read with the rows (D-368). */}
+            <InvoiceTotals invoice={invoice} money={(amount) => money(amount, invoice.currency)} />
           </Panel>
           {!draft && maySeePayments(context) ? (
             <CustomerPaymentsPanel
